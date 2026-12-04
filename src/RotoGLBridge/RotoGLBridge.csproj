@@ -10,6 +10,7 @@
 		<SharpieVersion>1.2.0</SharpieVersion>
 		<Platform>x64</Platform>
 		<LangVersion>latest</LangVersion>
+		<YawVRLinkProject Condition="'$(YawVRLinkProject)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\..\_srcyawvr\YawVR.Link\src\YawVR.Link\YawVR.Link.csproj</YawVRLinkProject>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -33,8 +34,10 @@
 	
 	<ItemGroup>
 	  <PackageReference Include="System.Reactive" Version="6.1.0" />
+	  <PackageReference Include="YawVR.Link" Version="1.0.0" />
 	</ItemGroup>
 	<ItemGroup>
+		<ProjectReference Include="..\..\sharpie\src\Libs\telemetry-lib\TelemetryLib.csproj" />
 		<ProjectReference Include="..\..\sharpie\src\Sharpie\Sharpie.Engine\Sharpie.Engine.csproj" />
 		<ProjectReference Include="..\..\sharpie\src\Plugins\Sharpie.Plugins.Speech\Sharpie.Plugins.Speech.csproj" />
 		<ProjectReference Include="..\..\sharpie\src\Sharpie\Sharpie.Helpers.Telemetry\Sharpie.Helpers.Telemetry.csproj" />
