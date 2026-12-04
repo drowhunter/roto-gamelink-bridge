@@ -9,7 +9,7 @@ namespace RotoGLBridge.Models
         public float pitch;//-180 to 180
         public float roll; // -180 to 180
         public float amp; //0-254
-        public float hz; // if hz == 0 amp = 0
+        public float hz; // if Hz == 0 ampPercent = 0
         public float fan;
 
         public override string ToString()
@@ -38,6 +38,27 @@ namespace RotoGLBridge.Models
             return retval;
 
         }
+
+        /// <summary>
+        /// Gets the amplitude as a percentage of its maximum value.
+        /// </summary>
+        public float ampPercent => (float) (amp / 254f * 100);
+
+
+        /// <summary>
+        /// 0 Hz = 0% hzPercent, 254 Hz = 100% hzPercent
+        /// </summary>
+        public float hzPercent => hz != 0 ? (float)(hz / 254f * 100) : 0;
+
+        /// <summary>
+        /// Gets the hzIntervalMs, in hertz, calculated as the reciprocal of the period (in milliseconds).
+        /// </summary>
+        public int hzIntervalMs => hz != 0 ? (int)(1000f / hz) : 0;
+
+        /// <summary>
+        /// Gets the fanPcercent hzPercent as a percentage of its maximum value.
+        /// </summary>
+        public int fanPcercent => (int) (fan / 254f * 100);
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]

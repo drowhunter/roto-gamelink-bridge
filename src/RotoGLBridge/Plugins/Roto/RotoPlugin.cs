@@ -1,316 +1,237 @@
-﻿using com.rotovr.sdk;
+﻿using RotoGLBridge.Services;
 
-using Microsoft.Extensions.Logging;
+using rotoUSB;
 
 using Sharpie.Engine.Contracts.Plugins;
-using Sharpie.Helpers;
+
+using System.Reactive.Linq;
+using System.Reactive.Subjects;
 
 namespace RotoGLBridge.Plugins
 {
-
     [GlobalType(Type = typeof(RotoPluginGlobal))]
-    public class RotoPlugin(
-        ILogger<RotoPluginGlobal> logger
-        ) : UpdateablePlugin
+    public class RotoPlugin : SharpiePlugin //UpdateablePlugin
     {
+        private readonly ILogger<RotoPlugin> _logger;
+        private readonly IRotoChair _rotoChair;
+        private readonly IRumbleService _rumbleService;
 
-        public RotoBehaviour Roto;
 
-        public RotoDataModel rotoDataModel;
+        private BehaviorSubject<bool> _rumbleEnabled = new BehaviorSubject<bool>(false);
 
-        public ConnectionStatus connectionStatus = ConnectionStatus.Unknown;
+        public IObservable<bool> RumbleEnabled => _rumbleEnabled.AsObservable();
 
-        public ModeType Mode = default;
+        public event Action OnWriteError;
 
-        private int? zeroAngle = null;
+        public bool UsbConnected { get => Status.USBConnected;  }
 
-        CancellationTokenSource _cts;
+        public RotoStatus Status { get; private set; } = new RotoStatus();
 
-        private int? ZeroAngle
+        public IObservable<int> ErrorMode { get; private set; }
+
+
+        public RotoPlugin(
+            ILogger<RotoPlugin> logger,
+            IRotoChair rotoChair,
+            IRumbleService rumbleService
+        )
         {
-            get => zeroAngle;
-            set
+            this._logger = logger;
+            this._rotoChair = rotoChair;
+            this._rumbleService = rumbleService;
+
+            _rotoChair.OnWriteError += () =>
             {
-                if (zeroAngle == null)
-                    zeroAngle = value;
-            }
+                OnWriteError?.Invoke();
+            };
+
+            rotoChair.EnableModeSound(false);
         }
 
-        public int Angle
+        public override Task Start()
         {
-            get
+            _logger.LogInformation("RotoPlugin started.");
+
+            _rotoChair.LoadUSBLibrary();
+
+            ErrorMode = Observable.FromEvent<RotoChair.ErrorModeHandler, int>(
+                handler => (errorMode) => handler(errorMode),
+                h => _rotoChair.ErrorModeChanged += h,
+                h => _rotoChair.ErrorModeChanged -= h
+            );
+
+           
+
+            _rumbleService.RumbleEvent += (rumble) =>
             {
-                if (rotoDataModel == null)
-                    return 0;
-                var a = (rotoDataModel.Angle + (ZeroAngle ?? 0));
-                if (a < 0)
-                    a += 360;
-                return a;
-            }
+                _rotoChair.SetRumble(rumble.power, (byte)rumble.durationMs);
+            };
+
+            _rumbleService.Start();
+
+            return Task.CompletedTask;
         }
 
-        
-
-
-        public override async Task Start()
-        {
-            _cts = new();
-            Roto = new RotoBehaviour();
-            //Roto.ConnectionType = ConnectionType.Simulation;
-            
-
-            Roto.OnConnectionStatusChanged += _roto_OnConnectionStatusChanged;
-
-            await ConnectAsync(_cts.Token);
-
-            Roto.OnModeChanged += _roto_OnModeChanged;
-            
-            Roto.OnDataChanged += _roto_OnDataChanged;
-            //SwitchMode(RotoModeType.IdleMode);//, 0, 1, RotoMovementMode.Jerky);
-            //SetPower(1);
-
-
-
-            //return Task.CompletedTask;
-
-        }
-        public override async Task Stop()
-        {
-            _cts.Cancel();
-            Roto.SwitchMode(ModeType.IdleMode);
-
-            Roto.OnModeChanged -= _roto_OnModeChanged;
-            Roto.OnConnectionStatusChanged -= _roto_OnConnectionStatusChanged;
-            Roto.OnDataChanged -= _roto_OnDataChanged;
-
-            // Cleanup the plugin
-            await DisconnectAsync();
-        }
-
+      
         public override void Execute()
         {
-            
+            Status = _rotoChair.GetRotoStatus();            
         }
 
-        private Task DisconnectAsync()
+        public override Task Stop()
         {
-            if(connectionStatus != ConnectionStatus.Disconnected)
-                return Task.CompletedTask;
-
-            Roto.Disconnect();
-
-            var tcs = new TaskCompletionSource();
-
-            void Handler(ConnectionStatus status)
-            {
-                if (status == ConnectionStatus.Disconnected)
-                {
-                    Roto.OnConnectionStatusChanged -= Handler;
-                    tcs.TrySetResult();
-                }
-            }
-
-            Roto.OnConnectionStatusChanged += Handler;
-
-            return tcs.Task;
+            _rumbleService.Stop();
+            _rotoChair.Disconnect();
+            _logger.LogInformation("RotoPlugin stopped.");
+            return Task.CompletedTask;
         }
 
-
-        private Task ConnectAsync(CancellationToken cancellationToken = default)
+        
+        
+        public void SetRunMode(RunMode mode)
         {
-            if (connectionStatus == ConnectionStatus.Connected)
-                return Task.CompletedTask;
-
-            Roto.Connect();
-
-            var tcs = new TaskCompletionSource();
-
-            void Handler(ConnectionStatus status)
+            switch (mode)
             {
-                if (status == ConnectionStatus.Connected)
-                {
-                    Roto.OnConnectionStatusChanged -= Handler;
-                    tcs.TrySetResult();
-                }
-            }
-
-            Roto.OnConnectionStatusChanged += Handler;
-
-            if (cancellationToken != default)
-            {
-                cancellationToken.Register(() =>
-                {
-                    Roto.OnConnectionStatusChanged -= Handler;
-                    tcs.TrySetCanceled(cancellationToken);
-                });
-            }
-
-            return tcs.Task;
-        }
-
-        private void _roto_OnDataChanged(RotoDataModel obj)
-        {
-            if (Mode == ModeType.FollowObject && ZeroAngle == null)
-            {
-                ZeroAngle = -obj.Angle;
-            }
-
-            rotoDataModel = obj;
-            
-            if (Enum.TryParse(obj.Mode, out ModeType mode))
-            {
-                Mode = mode;
-            }
-
-            OnUpdate();
-        }
-
-        private void _roto_OnConnectionStatusChanged(ConnectionStatus obj)
-        {
-            connectionStatus = obj;
-
-            if (obj == ConnectionStatus.Connected)
-            {
+                case RunMode.Idle:
+                    _rotoChair.SetIdleMode();
+                    break;
+                case RunMode.Follow:
+                    _rotoChair.SetObjectFollowMode();
+                    break;
+                case RunMode.Free:
+                    _rotoChair.SetFreeMode();
+                    break;
+                case RunMode.Cockpit:
+                    _rotoChair.SetCockpitMode(60);
+                    break;
+                
                 
             }
-            else if (obj == ConnectionStatus.Disconnected)
-            {
-                ZeroAngle = null;
-                rotoDataModel = null;
-            }
-            OnUpdate();
+            //rotoChair.SetRunMode((byte)mode);
         }
 
-        private void _roto_OnModeChanged(ModeType obj)
+        //public void SetPower(float amplitude)
+        //{
+        //    rotoChair.(amplitude);
+        //}
+
+        public void Connect()
         {
-            Mode = obj;
-            OnUpdate();
+            _rotoChair.Connect(true);
+            _rotoChair.SetObjectFollowMode();            
         }
 
-        public void SetPower(float power = 1)
-        {
-            var p = Filters.EnsureMapRange(power, 0, 1, 30, 100);
-            Roto.SetPower(RoundDouble(p));
+        internal void Disconnect()
+        {            
+            _rotoChair.Disconnect();
         }
 
+        internal void SetFollowDegree(int degree, int speed) => _rotoChair.SetObjectFollowDegree(degree, speed);
 
         /// <summary>
-        /// Rumble the chair
+        /// Tell the chair to rumble
         /// </summary>
-        /// <param name="seconds"></param>
-        /// <param name="power">value 0 - 1 </param>
-        public void Rumble(float seconds, float power = 1)
+        /// <param name="ampPercent">a value between 0 and 100</param>
+        /// <param name="hzPercent">a value in ms between 0 - 100</param>
+        public void Vibrate(int ampPercent, int hzPercent)
         {
-            var p = Filters.EnsureMapRange(power, 0, 1, 0, 100);
-            Roto.Rumble((float)seconds, RoundDouble(p));
+            _rumbleService.Rumble(ampPercent, hzPercent);
         }
 
+        internal void StopVibration() => _rotoChair.StopRumble();
 
-        public void Rotate(float degrees, float power = 1)
-        {
-            var p = Filters.EnsureMapRange(power, 0, 1, 0, 100);
-            var (d, a) = GetAngleDirection(degrees);
+        internal void Calibrate() => _rotoChair.SetZeroBaseCommand();
 
-            Roto.Rotate(d, a, RoundDouble(p));
-        }
-
-        public void RotateTo(RotoDirection direction, float degrees, float power = 1)
-        {
-            var p = Filters.EnsureMapRange(power, 0, 1, 0, 100);
-
-            Roto.RotateToAngle(direction == RotoDirection.Left ? Direction.Left : Direction.Right, RoundDouble(Ensure360(degrees)), RoundDouble(p));
-        }
-
-        public void RotateClosest(float degrees, float power = 1)
-        {
-            var p = Filters.EnsureMapRange(power, 0, 1, 0, 100);
-
-            Roto.RotateToClosestAngleDirection(RoundDouble(Ensure360(degrees)), RoundDouble(p));
-        }
-
-        public void SwitchMode(RotoModeType mode, Func<float?> targetFunc = null)//, float limit, float power, RotoMovementMode movementMode)
-        {
-            if(Roto == null)
-            {
-                return;
-            }
-
-            var m = (ModeType)(byte)mode;
-
-            if (new[] { RotoModeType.FollowObject, RotoModeType.JoystickMode }.Contains(mode))
-            {
-                Roto.SwitchMode(m, new ModeParams { CockpitAngleLimit = 0, MaxPower = 100 }, targetFunc);
-            }
-            else //if(m == ModeType.HeadTrack)
-            {
-                Roto.roto.SetMode(m, new ModeParams { MaxPower = 100 });
-                //SetPower(1);
-            }
-        }
-
-        public float Ensure360(float degrees)
-        {
-            var a = Math.Sign(degrees) * (degrees % 360);
-            if (a < 0)
-            {
-                a += 360;
-            }
-            return a;
-        }
-
-        public void SetToZero()
-        {
-            Roto.Calibration(CalibrationMode.SetToZero);
-        }
-
-
-        private int RoundDouble(float value)
-        {
-            return (int)Math.Round(value, 0);
-        }
-
-        private (Direction direction, int angle) GetAngleDirection(float degrees)
-        {
-            var d = degrees < 0 ? Direction.Left : Direction.Right;
-
-            var ang = RoundDouble(Ensure360(degrees));
-
-            return (d, ang);
-        }        
     }
 
-    public class RotoPluginGlobal : UpdateablePluginGlobal<RotoPlugin>
+    /// <summary>
+    /// Provides a global scripting interface for the RotoPlugin, exposing properties and methods
+    /// for controlling the Roto Chair hardware from scripts.
+    /// </summary>
+    public class RotoPluginGlobal : SharpieGlobal //UpdateablePluginGlobal
+                                                   <RotoPlugin>
     {
-        public float rawAngle => plugin.rotoDataModel?.Angle ?? 0;
-        public float angle => plugin.Angle;
-
-
-        public string mode => plugin.Mode.ToString();
-
-        public int angleLimit => plugin.rotoDataModel?.TargetCockpit ?? 0;
-
-        public int maxPower => plugin.rotoDataModel?.MaxPower ?? 0;
-
-        public string connectionStatus => plugin.connectionStatus.ToString();
-
-
-        public void rumble(float seconds, float power = 1) => plugin.Rumble(seconds, power);
-
-        public void rotate(float degrees, float power = 1) => plugin.Rotate(degrees, power);
-
-        public void rotateTo(RotoDirection direction, float degrees, float power = 1) => plugin.RotateTo(direction, degrees, power);
-
-        public void rotateClosest(float degrees, float power = 1) => plugin.RotateClosest(degrees, power);
-
-        public void switchMode(RotoModeType mode, Func<float?> targetFunc = null) => plugin.SwitchMode(mode, targetFunc);
-
-        public void setPower(float power = .5f) => plugin.SetPower(power);
-
-
-        public override string ToString()
-        {
-            return plugin.rotoDataModel?.ToJson() ?? "";
-        }
         
+       
+
+        /// <summary>
+        /// Occurs when a write error is encountered during communication with the Roto Chair.
+        /// </summary>
+        public event Action OnWriteError
+        {
+            add => plugin.OnWriteError += value;
+            remove => plugin.OnWriteError -= value;
+        }
+
+        /// <summary>
+        /// Gets an observable sequence of error mode changes, emitting only distinct consecutive values.
+        /// </summary>
+        public IObservable<int> OnError => plugin.ErrorMode.DistinctUntilChanged();
+
+        #region  Exposed Properties
+
+        /// <summary>
+        /// Gets a value indicating whether the Roto Chair is currently connected via USB.
+        /// </summary>
+        public bool IsConnected => plugin?.UsbConnected ?? false;
+
+        /// <summary>
+        /// Gets or sets the current run mode of the Roto Chair.
+        /// </summary>
+        public RunMode RunMode
+        {
+            get => (RunMode)plugin.Status.RunMode;
+            set => plugin.SetRunMode(value);
+        }
+
+        /// <summary>
+        /// Gets the current status information of the Roto Chair.
+        /// </summary>
+        public RotoStatus Status => plugin.Status;
+         
+
+        //public new RotoStatus State => plugin.State;
+        /// <summary>
+        /// Gets or sets the power level for chair movements. Default is 100.
+        /// </summary>
+        public int Power { get; set; } = 100;
+
+        /// <summary>
+        /// Gets or sets the yaw (rotation) angle of the chair in degrees.
+        /// Setting this value instructs the chair to rotate to the specified degree using the current power level.
+        /// </summary>
+        public float Yaw
+        {
+            get => (float)plugin.Status.BaseDegree;
+            set
+            {
+                plugin.SetFollowDegree((int)value, this.Power);
+            }
+        }
+
+
+        #endregion
+        /// <summary>
+        /// Connects to the Roto Chair hardware.
+        /// </summary>
+        internal void Connect() => plugin.Connect();
+
+        /// <summary>
+        /// Disconnects from the Roto Chair hardware.
+        /// </summary>
+        internal void Disconnect() => plugin.Disconnect();
+
+        /// <summary>
+        /// Triggers a vibration effect on the Roto Chair.
+        /// </summary>
+        /// <param name="ampPercent">The amplitude percentage (0-100).</param>
+        /// <param name="hzPercent">The duration in milliseconds (0-100).</param>
+        internal void Vibrate(int ampPercent, int hzPercent) => plugin.Vibrate(ampPercent, hzPercent);
+
+        internal void StopVibration() => plugin.StopVibration();
+
+        internal void Calibrate() => plugin.Calibrate();
+
+
     }
 }

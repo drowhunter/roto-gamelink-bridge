@@ -1,0 +1,4 @@
+[submodule "sharpie"]
+	path = sharpie
+	url = https://github.com/SharpieOrg/sharpie.git
+	branch = develop

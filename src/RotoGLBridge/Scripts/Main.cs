@@ -1,12 +1,12 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using com.rotovr.sdk;
 
 using RotoGLBridge.Plugins;
 using RotoGLBridge.Plugins.GameLink;
 using RotoGLBridge.Services;
 
-using Sharpie.Helpers;
+using Sharpie.Helpers.Core;
+using Sharpie.Plugins.Speech;
 
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace RotoGLBridge.Scripts
@@ -15,36 +15,51 @@ namespace RotoGLBridge.Scripts
         ILogger<Main> logger, 
         GamelinkGlobal gamelink, 
         RotoPluginGlobal roto,
+        
         YawDeviceGlobal yawDevice,
-        //YawVRGlobal yawVr,
+        SpeechGlobal speech,
+        OxrmcGlobal oxrmc,
         IConsoleWatcher cons ) : SharpieScript
     {
         float yaw;
-        int i = 0;
+        //int i = 0;
         float roll;
-        int mode = 1;
+        //int mode = 1;
 
 
 
-        public override Task Start()
+        public override async Task Start()
         {
             logger.LogInformation($"Main script started.");
+
+            roto.OnUpdate = () =>
+            {
+                gamelink.IsConnected = roto.IsConnected;
+            };
+
+            speech.Say("Roto Chair Initialized");
+
             gamelink.OnUpdate += OnGameLinkUpdate;
 
-            var options = new JsonSerializerOptions { WriteIndented = false };
-            options.Converters.Add(new JsonStringEnumConverter());
+            //var options = new JsonSerializerOptions { WriteIndented = false };
+            //options.Converters.Add(new JsonStringEnumConverter());
 
-            roto.switchMode(RotoModeType.FollowObject, () => {
+            await roto.SwitchModeAsync(ModeType.FollowObject, () => {
 
                 return yaw;
             });
 
-            yawDevice.OnUpdate += () =>
-            {
-                cons.Write(0, 12, $"cmd: {yawDevice.Command}");
-            };
+            roto.SetPower(.8f);
 
-            return Task.CompletedTask;
+            
+
+            //yawDevice.OnUpdate = () =>
+            //{
+            //    //cons.Write(0, 12, $"tcp: {yawDevice.Command}");
+            //};
+           
+
+            
         }
 
         private void OnGameLinkUpdate()
@@ -57,19 +72,44 @@ namespace RotoGLBridge.Scripts
 
         
 
-        public override void Update()
+        public override void Execute()
         {
-            i++;
-            
-            cons.Write(0, 10, $"Yaw: {yaw}");
-            cons.Write(20,10,$"ConnectionStatus: {roto.connectionStatus}");
 
-            cons.Write(0, 11, roto.ToString() );
+            Watch();
 
-            
-
+            EnableVoiceControl();
+            //oxrmc.Activate = speech.Said(["toggle motion compensation"], .8f);
         }
 
+        private void Watch()
+        {
+            cons.Watch(nameof(RotoPlugin.IsPluggedIn), roto.IsPluggedIn);
+            cons.Watch(nameof(RotoPluginGlobal.Status), roto.Status);
+            cons.Watch(nameof(yaw), yaw.ToString("F1").PadLeft(5));
+            cons.Watch(nameof(Roto.Telemetry.Power), roto.Telemetry.Power.ToString().PadLeft(3));
+            cons.Watch(nameof(RotoDataModel.Mode), roto.Data?.Mode.ToString());
+            cons.Watch(nameof(RotoDataModel.LerpedAngle), roto.Data?.LerpedAngle.ToString("F1").PadLeft(5));
+            cons.Watch(nameof(RotoDataModel.CalibratedAngle), roto.Data?.CalibratedAngle.ToString("F1").PadLeft(5));
+            cons.Watch(nameof(Roto.Telemetry.Delta), roto.Telemetry.Delta.ToString("F1").PadLeft(5));
+            cons.Watch(nameof(Roto.Telemetry.TargetAngle), roto.Telemetry.TargetAngle.ToString().PadLeft(3));
+            cons.Watch(nameof(Roto.Telemetry.CappedTargetAngle), roto.Telemetry.CappedTargetAngle.ToString().PadLeft(3));
+            cons.Watch(nameof(Roto.Telemetry.AngularVelocity), $"{roto.Telemetry.AngularVelocity,8:F1} °/s");
+            cons.Watch("hotkeys", $"{oxrmc.plugin.HotKeysPreseed}");
+            cons.Watch("trigger", $"{(ActivityBit)oxrmc.plugin.activityFlags.trigger}");
+            cons.Watch("confirm", $"{(ActivityBit)oxrmc.plugin.activityFlags.confirm}");
+            cons.Watch("turns", roto.Turns);
+
+            cons.Publish();
+        }
+
+        private void EnableVoiceControl()
+        {
+            oxrmc.Activate = speech.Said(["toggle motion comp"], .70f) || oxrmc.Activate;
+
+            oxrmc.CrosshairToggle = speech.Said(["crosshair"], .70f);
+
+            oxrmc.StabilizerToggle = speech.Said(["stabilize"], .70f);
+        }
         
     }
 }
